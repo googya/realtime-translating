@@ -10,6 +10,7 @@ final class AppController {
     private let menu = MenuBarController()
     private let audio = AudioCapture()
     private let speech = SpeechService()
+    private let whisper = WhisperService()
     private let translator = TranslatorService()
     private let settings = Settings.shared
     private let history = HistoryStore.shared
@@ -30,9 +31,15 @@ final class AppController {
         logAuthorizationStatuses()
         requestPermissions()
         wireSpeech()
+        wireWhisper()
         wireAudio()
         wireMenu()
         menu.setStatus("")
+
+        // Preload the Whisper model in the background if that's the chosen engine.
+        if settings.recognitionEngine == .whisper {
+            Task { try? await whisper.loadModel(settings.whisperModel) }
+        }
 
         if settings.mode == .translate {
             OllamaCatalog.shared.refresh(baseURL: settings.ollamaURL)
@@ -106,13 +113,35 @@ final class AppController {
 
     private func wireAudio() {
         audio.onBuffer = { [weak self] buffer, _ in
-            self?.speech.append(buffer)
+            guard let self = self else { return }
+            switch self.settings.recognitionEngine {
+            case .apple:   self.speech.append(buffer)
+            case .whisper: Task { @MainActor in self.whisper.append(buffer) }
+            }
         }
         audio.onLevel = { [weak self] level in
             self?.state.level = level
         }
         audio.onSilentStartup = { [weak self] message in
             self?.showDiagnosticAlert(message)
+        }
+    }
+
+    private func wireWhisper() {
+        whisper.onPartial = { [weak self] partial in
+            guard let self = self else { return }
+            self.state.sourceText = partial.text
+            if partial.isFinal {
+                // Whisper doesn't tell us language; fall back to settings.
+                self.detectedLocale = self.settings.sourceLanguage == .auto
+                    ? "en"
+                    : String(self.settings.sourceLanguage.localeIdentifier.prefix(2))
+                self.state.detectedSourceCode = self.detectedLocale
+            }
+            self.scheduleTranslation(final: partial.isFinal)
+        }
+        whisper.onStatus = { [weak self] status in
+            self?.state.engineStatus = status
         }
     }
 
@@ -217,17 +246,35 @@ final class AppController {
         // the recognition tasks.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             guard let self = self, self.state.isListening else { return }
-            do {
-                try self.speech.start(
-                    preferred: self.settings.sourceLanguage,
-                    useServer: self.settings.useServerSpeech,
-                    addsPunctuation: self.settings.addsPunctuation,
-                    contextualStrings: self.settings.contextualStringsList
-                )
-            } catch {
-                DebugLog.write("beginListening: speech.start failed: \(error.localizedDescription)")
-                self.audio.stop()
-                self.state.isListening = false
+            switch self.settings.recognitionEngine {
+            case .apple:
+                do {
+                    try self.speech.start(
+                        preferred: self.settings.sourceLanguage,
+                        useServer: self.settings.useServerSpeech,
+                        addsPunctuation: self.settings.addsPunctuation,
+                        contextualStrings: self.settings.contextualStringsList
+                    )
+                } catch {
+                    DebugLog.write("beginListening: speech.start failed: \(error.localizedDescription)")
+                    self.audio.stop()
+                    self.state.isListening = false
+                }
+            case .whisper:
+                Task { @MainActor in
+                    do {
+                        try await self.whisper.loadModel(self.settings.whisperModel)
+                        guard self.state.isListening else { return }
+                        let lang = self.settings.sourceLanguage == .auto
+                            ? "auto"
+                            : String(self.settings.sourceLanguage.localeIdentifier.prefix(2))
+                        self.whisper.start(preferredLanguage: lang)
+                    } catch {
+                        DebugLog.write("beginListening: whisper.loadModel failed: \(error.localizedDescription)")
+                        self.audio.stop()
+                        self.state.isListening = false
+                    }
+                }
             }
         }
 
@@ -239,7 +286,12 @@ final class AppController {
         state.isListening = false
 
         audio.stop()
-        speech.stop()
+        switch settings.recognitionEngine {
+        case .apple:
+            speech.stop()
+        case .whisper:
+            Task { @MainActor in await whisper.stop() }
+        }
         translationDebounce?.cancel()
         translationDebounce = nil
 

@@ -26,6 +26,9 @@ final class TranslationState: ObservableObject {
     @Published var detectedSourceCode: String = ""
     /// Most recent completed entries, oldest first. Capped to a small window.
     @Published var transcript: [TranscriptEntry] = []
+    /// Non-nil while the engine is doing something the user should see
+    /// (e.g. "Loading Whisper model…", "Downloading 800 MB…").
+    @Published var engineStatus: String?
 
     /// How many recent entries the HUD scrollback shows.
     let maxTranscriptRows = 5

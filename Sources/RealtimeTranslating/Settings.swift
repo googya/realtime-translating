@@ -17,6 +17,8 @@ final class Settings: ObservableObject {
         static let addsPunctuation   = "addsPunctuation"
         static let autoShowTranscript = "autoShowTranscript"
         static let contextualStrings  = "contextualStrings"
+        static let recognitionEngine  = "recognitionEngine"
+        static let whisperModel       = "whisperModel"
     }
 
     /// Default vocabulary hints biased toward software / AI engineering speech.
@@ -91,6 +93,12 @@ final class Settings: ObservableObject {
     @Published var contextualStrings: String {
         didSet { UserDefaults.standard.set(contextualStrings, forKey: Key.contextualStrings) }
     }
+    @Published var recognitionEngine: RecognitionEngine {
+        didSet { UserDefaults.standard.set(recognitionEngine.rawValue, forKey: Key.recognitionEngine) }
+    }
+    @Published var whisperModel: WhisperModel {
+        didSet { UserDefaults.standard.set(whisperModel.rawValue, forKey: Key.whisperModel) }
+    }
 
     /// Parsed list of contextual strings, deduplicated and trimmed.
     var contextualStringsList: [String] {
@@ -122,6 +130,8 @@ final class Settings: ObservableObject {
         self.autoShowTranscript = d.object(forKey: Key.autoShowTranscript) as? Bool ?? true
         let storedHints = d.string(forKey: Key.contextualStrings)
         self.contextualStrings = storedHints ?? Settings.defaultContextualStrings.joined(separator: ", ")
+        self.recognitionEngine = RecognitionEngine(rawValue: d.string(forKey: Key.recognitionEngine) ?? "") ?? .apple
+        self.whisperModel = WhisperModel(rawValue: d.string(forKey: Key.whisperModel) ?? "") ?? .largeV3
     }
 
     /// Resolve the effective target language given the current source.

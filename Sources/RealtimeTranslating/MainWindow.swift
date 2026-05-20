@@ -59,6 +59,10 @@ struct MainView: View {
                 permissionBanner
                 Divider()
             }
+            if let status = state.engineStatus {
+                engineStatusBanner(status)
+                Divider()
+            }
             transcriptScroll
             Divider()
             controlBar
@@ -247,6 +251,19 @@ struct MainView: View {
         }
     }
 
+    private func engineStatusBanner(_ status: String) -> some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .scaleEffect(0.7)
+            Text(status)
+                .font(.system(size: 13, weight: .medium))
+            Spacer()
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(Color.accentColor.opacity(0.10))
+    }
+
     private func refreshPermissions() {
         micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         speechStatus = SFSpeechRecognizer.authorizationStatus()
@@ -385,6 +402,19 @@ private struct SettingsPopover: View {
             Text("Settings")
                 .font(.headline)
 
+            Picker("Engine", selection: $settings.recognitionEngine) {
+                ForEach(RecognitionEngine.allCases, id: \.self) { engine in
+                    Text(engine.displayName).tag(engine)
+                }
+            }
+            if settings.recognitionEngine == .whisper {
+                Picker("Whisper model", selection: $settings.whisperModel) {
+                    ForEach(WhisperModel.allCases, id: \.self) { model in
+                        Text(model.displayName).tag(model)
+                    }
+                }
+            }
+
             Picker("Mode", selection: $settings.mode) {
                 ForEach(Mode.allCases, id: \.self) { mode in
                     Text(mode.displayName).tag(mode)
@@ -408,14 +438,15 @@ private struct SettingsPopover: View {
 
             Divider()
 
-            Toggle("Use server recognition (more accurate)", isOn: $settings.useServerSpeech)
-                .help("When on, audio is sent to Apple's servers. When off, recognition stays on-device.")
-            Toggle("Auto-punctuation", isOn: $settings.addsPunctuation)
+            if settings.recognitionEngine == .apple {
+                Toggle("Use server recognition (more accurate)", isOn: $settings.useServerSpeech)
+                    .help("When on, audio is sent to Apple's servers. When off, recognition stays on-device.")
+                Toggle("Auto-punctuation", isOn: $settings.addsPunctuation)
 
-            Divider()
+                Divider()
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Vocabulary hints")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Vocabulary hints")
                     .font(.system(size: 12, weight: .semibold))
                 Text("Comma- or newline-separated. Biases the recognizer toward these words (e.g. LLM, Anthropic, Kubernetes). Max ~100.")
                     .font(.caption)
@@ -433,6 +464,7 @@ private struct SettingsPopover: View {
                     Text("\(settings.contextualStringsList.count) terms active")
                         .font(.caption)
                         .foregroundColor(.secondary)
+                }
                 }
             }
         }
