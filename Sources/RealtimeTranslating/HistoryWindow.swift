@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Standalone window listing past translations. Lazily created on first open.
+/// Primary transcript window. Lists every utterance with search, copy,
+/// re-paste, and delete actions. Persists; survives Fn presses.
 @MainActor
 final class HistoryWindowController {
     private var window: NSWindow?
@@ -13,11 +14,11 @@ final class HistoryWindowController {
             return
         }
 
-        let view = HistoryView()
+        let view = TranscriptView()
         let hosting = NSHostingController(rootView: view)
         let window = NSWindow(contentViewController: hosting)
-        window.title = "Translation History"
-        window.setContentSize(NSSize(width: 560, height: 480))
+        window.title = "Transcript"
+        window.setContentSize(NSSize(width: 620, height: 540))
         window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
         window.isReleasedWhenClosed = false
         window.center()
@@ -27,89 +28,209 @@ final class HistoryWindowController {
     }
 }
 
-private struct HistoryView: View {
+// MARK: - Transcript view
+
+private struct TranscriptView: View {
     @ObservedObject private var store = HistoryStore.shared
+    @State private var query: String = ""
+
+    private var filtered: [HistoryEntry] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return store.entries }
+        return store.entries.filter {
+            $0.sourceText.lowercased().contains(q) || $0.translatedText.lowercased().contains(q)
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            if store.entries.isEmpty {
+            searchBar
+            Divider()
+            if filtered.isEmpty {
                 emptyState
             } else {
                 list
             }
             Divider()
-            HStack {
-                Text("\(store.entries.count) entries")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Spacer()
-                Button("Clear All", role: .destructive) {
-                    store.clear()
-                }
-                .disabled(store.entries.isEmpty)
-            }
-            .padding(10)
+            footer
         }
     }
 
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundColor(.secondary)
+            TextField("Search…", text: $query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
     private var emptyState: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "tray")
+        VStack(spacing: 10) {
+            Image(systemName: "waveform")
                 .font(.system(size: 36))
                 .foregroundColor(.secondary)
-            Text("No translations yet")
+            Text(query.isEmpty ? "No transcripts yet" : "No matches")
                 .foregroundColor(.secondary)
+            if query.isEmpty {
+                Text("Hold the hotkey and start talking.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var list: some View {
-        List {
-            ForEach(store.entries) { entry in
-                HistoryRow(entry: entry)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+        ScrollViewReader { proxy in
+            List {
+                ForEach(filtered) { entry in
+                    TranscriptRow(entry: entry)
+                        .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
+                        .id(entry.id)
+                }
+                .onDelete(perform: delete)
+            }
+            .listStyle(.inset)
+            .onChange(of: store.entries.first?.id) { _, newest in
+                if let newest = newest { withAnimation { proxy.scrollTo(newest, anchor: .top) } }
             }
         }
-        .listStyle(.inset)
+    }
+
+    private var footer: some View {
+        HStack {
+            Text("\(store.entries.count) entries")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
+            Button("Clear All", role: .destructive) {
+                store.clear()
+            }
+            .disabled(store.entries.isEmpty)
+        }
+        .padding(10)
+    }
+
+    private func delete(_ offsets: IndexSet) {
+        let ids = offsets.map { filtered[$0].id }
+        store.remove(ids: ids)
     }
 }
 
-private struct HistoryRow: View {
+// MARK: - Row
+
+private struct TranscriptRow: View {
     let entry: HistoryEntry
-    @State private var copiedFlash = false
+    @State private var copiedKind: CopyKind? = nil
+
+    private enum CopyKind { case original, translation }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text("\(entry.sourceLanguage.displayName) → \(entry.targetLanguage.displayName)")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+                LangChip(label: shortCode(entry.sourceLanguage))
+                if entry.sourceLanguage != entry.targetLanguage {
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(.secondary)
+                    LangChip(label: shortCode(entry.targetLanguage), strong: true)
+                }
                 Spacer()
-                Text(entry.timestamp, format: .dateTime.month().day().hour().minute())
-                    .font(.caption2)
+                Text(entry.timestamp, format: .dateTime.month().day().hour().minute().second())
+                    .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.secondary)
             }
+
             Text(entry.sourceText)
-                .font(.system(size: 11))
-                .foregroundColor(.secondary)
-                .lineLimit(2)
+                .font(.system(size: 13))
                 .textSelection(.enabled)
-            HStack(alignment: .top) {
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !entry.translatedText.isEmpty && entry.translatedText != entry.sourceText {
                 Text(entry.translatedText)
                     .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(.primary)
                     .textSelection(.enabled)
-                Spacer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack(spacing: 8) {
                 Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(entry.translatedText, forType: .string)
-                    copiedFlash = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { copiedFlash = false }
+                    copy(entry.sourceText, kind: .original)
                 } label: {
-                    Image(systemName: copiedFlash ? "checkmark" : "doc.on.doc")
+                    Label(copiedKind == .original ? "Copied" : "Copy",
+                          systemImage: copiedKind == .original ? "checkmark" : "doc.on.doc")
                 }
                 .buttonStyle(.borderless)
-                .help("Copy translation")
+                .help("Copy original")
+
+                if !entry.translatedText.isEmpty && entry.translatedText != entry.sourceText {
+                    Button {
+                        copy(entry.translatedText, kind: .translation)
+                    } label: {
+                        Label(copiedKind == .translation ? "Copied" : "Copy translation",
+                              systemImage: copiedKind == .translation ? "checkmark" : "doc.on.doc.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Copy translation")
+                }
+
+                Button {
+                    let payload = !entry.translatedText.isEmpty ? entry.translatedText : entry.sourceText
+                    PasteInjector.paste(payload)
+                } label: {
+                    Label("Re-paste", systemImage: "arrow.up.doc")
+                }
+                .buttonStyle(.borderless)
+                .help("Paste into focused app")
+
+                Spacer()
             }
+            .font(.caption)
+            .padding(.top, 2)
         }
+    }
+
+    private func copy(_ text: String, kind: CopyKind) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copiedKind = kind
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { copiedKind = nil }
+    }
+
+    private func shortCode(_ l: Language) -> String {
+        switch l {
+        case .en:     return "EN"
+        case .zhHans: return "中"
+        case .zhHant: return "繁"
+        case .ja:     return "日"
+        case .ko:     return "한"
+        case .auto:   return "?"
+        }
+    }
+}
+
+private struct LangChip: View {
+    let label: String
+    var strong: Bool = false
+    var body: some View {
+        Text(label)
+            .font(.system(size: 10, weight: .semibold, design: .rounded))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                Capsule().fill(Color.secondary.opacity(strong ? 0.18 : 0.10))
+            )
     }
 }

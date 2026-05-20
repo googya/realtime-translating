@@ -45,7 +45,6 @@ bundle: build
 	  -c "Add :CFBundleExecutable string $(APP_NAME)" \
 	  -c "Add :CFBundlePackageType string APPL" \
 	  -c "Add :LSMinimumSystemVersion string 14.0" \
-	  -c "Add :LSUIElement bool YES" \
 	  -c "Add :NSHighResolutionCapable bool YES" \
 	  -c "Add :NSMicrophoneUsageDescription string Realtime Translating listens to your microphone to transcribe speech for translation." \
 	  -c "Add :NSSpeechRecognitionUsageDescription string Realtime Translating transcribes your speech on-device before translating it." \

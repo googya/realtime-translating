@@ -6,12 +6,16 @@ final class Settings: ObservableObject {
     static let shared = Settings()
 
     private enum Key {
-        static let sourceLanguage = "sourceLanguage"
-        static let targetLanguage = "targetLanguage"
-        static let pasteOnRelease = "pasteOnRelease"
-        static let ollamaModel    = "ollamaModel"
-        static let ollamaURL      = "ollamaURL"
-        static let hotkey         = "hotkey"
+        static let sourceLanguage    = "sourceLanguage"
+        static let targetLanguage    = "targetLanguage"
+        static let pasteOnRelease    = "pasteOnRelease"
+        static let ollamaModel       = "ollamaModel"
+        static let ollamaURL         = "ollamaURL"
+        static let hotkey            = "hotkey"
+        static let mode              = "mode"
+        static let useServerSpeech   = "useServerSpeech"
+        static let addsPunctuation   = "addsPunctuation"
+        static let autoShowTranscript = "autoShowTranscript"
     }
 
     @Published var sourceLanguage: Language {
@@ -32,6 +36,20 @@ final class Settings: ObservableObject {
     @Published var hotkey: HotkeyKind {
         didSet { UserDefaults.standard.set(hotkey.rawValue, forKey: Key.hotkey) }
     }
+    @Published var mode: Mode {
+        didSet { UserDefaults.standard.set(mode.rawValue, forKey: Key.mode) }
+    }
+    /// When true, Apple's server-side speech recognition is allowed (more accurate, requires internet).
+    /// When false, only on-device recognition is used (private, slightly less accurate).
+    @Published var useServerSpeech: Bool {
+        didSet { UserDefaults.standard.set(useServerSpeech, forKey: Key.useServerSpeech) }
+    }
+    @Published var addsPunctuation: Bool {
+        didSet { UserDefaults.standard.set(addsPunctuation, forKey: Key.addsPunctuation) }
+    }
+    @Published var autoShowTranscript: Bool {
+        didSet { UserDefaults.standard.set(autoShowTranscript, forKey: Key.autoShowTranscript) }
+    }
 
     private init() {
         let d = UserDefaults.standard
@@ -41,6 +59,10 @@ final class Settings: ObservableObject {
         self.ollamaModel    = d.string(forKey: Key.ollamaModel) ?? "qwen2.5:7b"
         self.ollamaURL      = d.string(forKey: Key.ollamaURL) ?? "http://localhost:11434"
         self.hotkey         = HotkeyKind(rawValue: d.string(forKey: Key.hotkey) ?? "") ?? .fn
+        self.mode           = Mode(rawValue: d.string(forKey: Key.mode) ?? "") ?? .transcribe
+        self.useServerSpeech = d.object(forKey: Key.useServerSpeech) as? Bool ?? false
+        self.addsPunctuation = d.object(forKey: Key.addsPunctuation) as? Bool ?? true
+        self.autoShowTranscript = d.object(forKey: Key.autoShowTranscript) as? Bool ?? true
     }
 
     /// Resolve the effective target language given the current source.

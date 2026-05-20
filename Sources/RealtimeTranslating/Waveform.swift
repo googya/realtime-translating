@@ -43,7 +43,16 @@ struct WaveformView: View {
             jitter = (0..<barCount).map { _ in Float.random(in: -0.04...0.04) }
         }
 
-        let clamped = max(0, min(1, level * 8))
+        // dB-based normalization so quiet speech (RMS ~0.01) still produces
+        // a clearly visible deflection instead of a single pixel.
+        // RMS  0.001 ≈ -60 dB → 0
+        // RMS  0.01  ≈ -40 dB → 0.5
+        // RMS  0.1   ≈ -20 dB → ~0.83
+        // RMS  1.0   =    0 dB → 1
+        let safe = max(level, 1e-4)
+        let dB = 20 * log10f(safe)
+        let normalized = (dB + 60) / 60
+        let clamped = max(0, min(1, normalized))
         for i in 0..<barCount {
             let target = clamped * Self.weights[i] * (1 + jitter[i])
             let delta = target - current[i]

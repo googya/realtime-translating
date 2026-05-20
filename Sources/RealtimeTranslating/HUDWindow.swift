@@ -1,15 +1,20 @@
 import AppKit
 import SwiftUI
 
-/// Borderless floating HUD panel hosting the capsule view.
-/// Uses NSVisualEffectView (.hudWindow material) behind the SwiftUI content
-/// to get the system blur/vibrancy without writing it ourselves.
+/// Borderless floating HUD panel hosting the transcript card.
 @MainActor
 final class HUDWindow {
     private let panel: NSPanel
     private let state: TranslationState
     private let hosting: NSHostingView<HUDView>
+    private let blur: NSVisualEffectView
     private var isShown = false
+    private var sizeObserver: NSObjectProtocol?
+
+    private let cornerRadius: CGFloat = 18
+    private let cardWidth: CGFloat = 520
+    private let minHeight: CGFloat = 76
+    private let maxHeight: CGFloat = 420
 
     init(state: TranslationState) {
         self.state = state
@@ -18,7 +23,7 @@ final class HUDWindow {
         self.hosting = NSHostingView(rootView: view)
         hosting.translatesAutoresizingMaskIntoConstraints = true
 
-        let initialFrame = NSRect(x: 0, y: 0, width: 280, height: 56)
+        let initialFrame = NSRect(x: 0, y: 0, width: cardWidth, height: minHeight)
 
         let panel = NSPanel(
             contentRect: initialFrame,
@@ -33,7 +38,7 @@ final class HUDWindow {
         panel.hasShadow = true
         panel.backgroundColor = .clear
         panel.isOpaque = false
-        panel.ignoresMouseEvents = true
+        panel.ignoresMouseEvents = false
         panel.hidesOnDeactivate = false
 
         let blur = NSVisualEffectView(frame: initialFrame)
@@ -42,42 +47,58 @@ final class HUDWindow {
         blur.blendingMode = .behindWindow
         blur.state = .active
         blur.wantsLayer = true
-        blur.layer?.cornerRadius = 28
+        blur.layer?.cornerRadius = cornerRadius
         blur.layer?.masksToBounds = true
+        blur.layer?.borderWidth = 1
+        blur.layer?.borderColor = NSColor.white.withAlphaComponent(0.06).cgColor
 
         hosting.frame = initialFrame
         hosting.autoresizingMask = [.width, .height]
         blur.addSubview(hosting)
-
         panel.contentView = blur
 
         self.panel = panel
+        self.blur = blur
+
+        // Resize the panel whenever SwiftUI content changes height.
+        sizeObserver = NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification,
+            object: hosting,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.relayoutForContent(animated: true) }
+        }
+        hosting.postsFrameChangedNotifications = true
+    }
+
+    deinit {
+        if let token = sizeObserver { NotificationCenter.default.removeObserver(token) }
     }
 
     func show() {
+        relayoutForContent(animated: false)
+        positionAtBottomCenter()
+
         guard !isShown else { return }
         isShown = true
 
-        positionAtBottomCenter()
-
-        // Spring-in: scale 0.85→1.0, opacity 0→1.
         panel.alphaValue = 0
         if let layer = panel.contentView?.layer {
             layer.opacity = 0
-            layer.transform = CATransform3DMakeScale(0.85, 0.85, 1)
+            layer.transform = CATransform3DMakeScale(0.94, 0.94, 1)
         }
         panel.orderFront(nil)
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.35
+            ctx.duration = 0.32
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.2, 1.0)
             panel.animator().alphaValue = 1
         }
         if let layer = panel.contentView?.layer {
             let scale = CABasicAnimation(keyPath: "transform.scale")
-            scale.fromValue = 0.85
+            scale.fromValue = 0.94
             scale.toValue = 1.0
-            scale.duration = 0.35
+            scale.duration = 0.32
             scale.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.2, 1.0)
             layer.add(scale, forKey: "show.scale")
             layer.transform = CATransform3DIdentity
@@ -89,7 +110,6 @@ final class HUDWindow {
         guard isShown else { return }
         isShown = false
 
-        // Scale 1.0→0.92, opacity 1→0 over 0.22s.
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.22
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
@@ -100,32 +120,39 @@ final class HUDWindow {
         if let layer = panel.contentView?.layer {
             let scale = CABasicAnimation(keyPath: "transform.scale")
             scale.fromValue = 1.0
-            scale.toValue = 0.92
+            scale.toValue = 0.96
             scale.duration = 0.22
             scale.timingFunction = CAMediaTimingFunction(name: .easeIn)
             layer.add(scale, forKey: "hide.scale")
         }
     }
 
-    /// Resize/reposition based on the SwiftUI content's natural size.
-    func relayoutForContent() {
+    /// Recompute size from SwiftUI fitting size. Called whenever content changes.
+    func relayoutForContent(animated: Bool) {
         let fit = hosting.fittingSize
-        let newWidth = max(220, min(640, fit.width))
-        var frame = panel.frame
-        let oldCenterX = frame.midX
-        frame.size.width = newWidth
-        frame.size.height = 56
-        frame.origin.x = oldCenterX - newWidth / 2
-        panel.setFrame(frame, display: true, animate: true)
+        let h = max(minHeight, min(maxHeight, fit.height))
+        guard let screen = panel.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        let x = visible.midX - cardWidth / 2
+        let y = visible.minY + 120
+        let target = NSRect(x: x, y: y, width: cardWidth, height: h)
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.allowsImplicitAnimation = true
+                panel.setFrame(target, display: true, animate: true)
+            }
+        } else {
+            panel.setFrame(target, display: true)
+        }
     }
 
     private func positionAtBottomCenter() {
         guard let screen = NSScreen.main else { return }
         let visible = screen.visibleFrame
-        let width = max(220, hosting.fittingSize.width)
-        let height: CGFloat = 56
-        let x = visible.midX - width / 2
-        let y = visible.minY + 80
-        panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
+        let frame = panel.frame
+        let x = visible.midX - cardWidth / 2
+        let y = visible.minY + 120
+        panel.setFrame(NSRect(x: x, y: y, width: cardWidth, height: frame.height), display: true)
     }
 }

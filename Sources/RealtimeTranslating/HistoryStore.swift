@@ -37,6 +37,12 @@ final class HistoryStore: ObservableObject {
         persist()
     }
 
+    func remove(ids: [UUID]) {
+        let set = Set(ids)
+        entries.removeAll { set.contains($0.id) }
+        persist()
+    }
+
     private func load() {
         guard let data = try? Data(contentsOf: fileURL) else { return }
         let decoder = JSONDecoder()

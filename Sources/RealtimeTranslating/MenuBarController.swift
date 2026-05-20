@@ -6,6 +6,8 @@ import Combine
 final class MenuBarController: NSObject, NSMenuDelegate {
     /// Set by AppController; invoked when the user picks "Show History…".
     var onShowHistory: (() -> Void)?
+    /// Set by AppController; invoked when the user picks "Show Main Window".
+    var onShowMainWindow: (() -> Void)?
 
     private let statusItem: NSStatusItem
     private let settings = Settings.shared
@@ -47,6 +49,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
 
+        // Mode submenu
+        let modeItem = NSMenuItem(title: "Mode: \(settings.mode.displayName)", action: nil, keyEquivalent: "")
+        modeItem.submenu = buildModeSubmenu()
+        menu.addItem(modeItem)
+
         // Source language
         let srcItem = NSMenuItem(title: "Source language", action: nil, keyEquivalent: "")
         srcItem.submenu = buildLanguageSubmenu(includeAuto: true, current: settings.sourceLanguage) { [weak self] lang in
@@ -54,12 +61,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
         menu.addItem(srcItem)
 
-        // Target language
-        let dstItem = NSMenuItem(title: "Target language", action: nil, keyEquivalent: "")
-        dstItem.submenu = buildLanguageSubmenu(includeAuto: true, current: settings.targetLanguage) { [weak self] lang in
-            self?.settings.targetLanguage = lang
+        // Target language — only meaningful in translate mode
+        if settings.mode == .translate {
+            let dstItem = NSMenuItem(title: "Target language", action: nil, keyEquivalent: "")
+            dstItem.submenu = buildLanguageSubmenu(includeAuto: true, current: settings.targetLanguage) { [weak self] lang in
+                self?.settings.targetLanguage = lang
+            }
+            menu.addItem(dstItem)
         }
-        menu.addItem(dstItem)
 
         menu.addItem(.separator())
 
@@ -80,23 +89,64 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // Ollama model picker
-        let modelTitle = "Ollama model: \(settings.ollamaModel)"
-        let modelItem = NSMenuItem(title: modelTitle, action: nil, keyEquivalent: "")
-        modelItem.submenu = buildModelSubmenu()
-        menu.addItem(modelItem)
+        // Recognition accuracy toggles
+        let serverItem = NSMenuItem(
+            title: "Use server recognition (more accurate)",
+            action: #selector(MenuActionTarget.toggleServerSpeech),
+            keyEquivalent: ""
+        )
+        serverItem.state = settings.useServerSpeech ? .on : .off
+        serverItem.target = MenuActionTarget.shared
+        serverItem.toolTip = "When on, audio is sent to Apple's servers for recognition. When off, recognition stays on-device."
+        menu.addItem(serverItem)
+
+        let puncItem = NSMenuItem(
+            title: "Auto-punctuation",
+            action: #selector(MenuActionTarget.togglePunctuation),
+            keyEquivalent: ""
+        )
+        puncItem.state = settings.addsPunctuation ? .on : .off
+        puncItem.target = MenuActionTarget.shared
+        menu.addItem(puncItem)
+
+        // Ollama model picker — only in translate mode
+        if settings.mode == .translate {
+            menu.addItem(.separator())
+            let modelTitle = "Ollama model: \(settings.ollamaModel)"
+            let modelItem = NSMenuItem(title: modelTitle, action: nil, keyEquivalent: "")
+            modelItem.submenu = buildModelSubmenu()
+            menu.addItem(modelItem)
+        }
 
         menu.addItem(.separator())
 
-        // History
+        // Window items
+        let mainWindowItem = NSMenuItem(
+            title: "Show Main Window",
+            action: #selector(MenuActionTarget.showMainWindow),
+            keyEquivalent: "1"
+        )
+        mainWindowItem.target = MenuActionTarget.shared
+        menu.addItem(mainWindowItem)
+        MenuActionTarget.shared.onShowMainWindow = { [weak self] in self?.onShowMainWindow?() }
+
         let historyItem = NSMenuItem(
-            title: "Show History…",
+            title: "Show Transcript Window",
             action: #selector(MenuActionTarget.showHistory),
-            keyEquivalent: "h"
+            keyEquivalent: "t"
         )
         historyItem.target = MenuActionTarget.shared
         menu.addItem(historyItem)
         MenuActionTarget.shared.onShowHistory = { [weak self] in self?.onShowHistory?() }
+
+        let autoOpen = NSMenuItem(
+            title: "Open transcript on launch",
+            action: #selector(MenuActionTarget.toggleAutoShowTranscript),
+            keyEquivalent: ""
+        )
+        autoOpen.state = settings.autoShowTranscript ? .on : .off
+        autoOpen.target = MenuActionTarget.shared
+        menu.addItem(autoOpen)
 
         menu.addItem(.separator())
 
@@ -129,6 +179,22 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             item.target = MenuActionTarget.shared
             item.state = (lang == current) ? .on : .off
             item.representedObject = LanguagePickContext(language: lang, callback: onSelect)
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    private func buildModeSubmenu() -> NSMenu {
+        let menu = NSMenu()
+        for mode in Mode.allCases {
+            let item = NSMenuItem(
+                title: mode.displayName,
+                action: #selector(MenuActionTarget.handleModePick(_:)),
+                keyEquivalent: ""
+            )
+            item.target = MenuActionTarget.shared
+            item.state = (mode == settings.mode) ? .on : .off
+            item.representedObject = ModePickContext(mode: mode)
             menu.addItem(item)
         }
         return menu
@@ -192,6 +258,11 @@ private final class HotkeyPickContext {
     init(kind: HotkeyKind) { self.kind = kind }
 }
 
+private final class ModePickContext {
+    let mode: Mode
+    init(mode: Mode) { self.mode = mode }
+}
+
 private final class ModelPickContext {
     let name: String
     init(name: String) { self.name = name }
@@ -226,7 +297,29 @@ private final class MenuActionTarget: NSObject {
         Settings.shared.pasteOnRelease.toggle()
     }
 
+    @objc func handleModePick(_ sender: NSMenuItem) {
+        guard let ctx = sender.representedObject as? ModePickContext else { return }
+        Settings.shared.mode = ctx.mode
+    }
+
+    @objc func toggleServerSpeech() {
+        Settings.shared.useServerSpeech.toggle()
+    }
+
+    @objc func togglePunctuation() {
+        Settings.shared.addsPunctuation.toggle()
+    }
+
+    @objc func toggleAutoShowTranscript() {
+        Settings.shared.autoShowTranscript.toggle()
+    }
+
     @objc func showHistory() {
         onShowHistory?()
+    }
+
+    var onShowMainWindow: (() -> Void)?
+    @objc func showMainWindow() {
+        onShowMainWindow?()
     }
 }
