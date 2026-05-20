@@ -411,8 +411,32 @@ private struct SettingsPopover: View {
             Toggle("Use server recognition (more accurate)", isOn: $settings.useServerSpeech)
                 .help("When on, audio is sent to Apple's servers. When off, recognition stays on-device.")
             Toggle("Auto-punctuation", isOn: $settings.addsPunctuation)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Vocabulary hints")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("Comma- or newline-separated. Biases the recognizer toward these words (e.g. LLM, Anthropic, Kubernetes). Max ~100.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                TextEditor(text: $settings.contextualStrings)
+                    .font(.system(size: 12, design: .monospaced))
+                    .frame(height: 100)
+                    .border(Color.secondary.opacity(0.25))
+                HStack {
+                    Button("Reset to defaults") {
+                        settings.contextualStrings = Settings.defaultContextualStrings.joined(separator: ", ")
+                    }
+                    .font(.caption)
+                    Spacer()
+                    Text("\(settings.contextualStringsList.count) terms active")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
         }
         .padding(16)
-        .frame(width: 320)
+        .frame(width: 360)
     }
 }

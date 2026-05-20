@@ -221,7 +221,8 @@ final class AppController {
                 try self.speech.start(
                     preferred: self.settings.sourceLanguage,
                     useServer: self.settings.useServerSpeech,
-                    addsPunctuation: self.settings.addsPunctuation
+                    addsPunctuation: self.settings.addsPunctuation,
+                    contextualStrings: self.settings.contextualStringsList
                 )
             } catch {
                 DebugLog.write("beginListening: speech.start failed: \(error.localizedDescription)")

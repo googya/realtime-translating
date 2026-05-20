@@ -16,7 +16,43 @@ final class Settings: ObservableObject {
         static let useServerSpeech   = "useServerSpeech"
         static let addsPunctuation   = "addsPunctuation"
         static let autoShowTranscript = "autoShowTranscript"
+        static let contextualStrings  = "contextualStrings"
     }
+
+    /// Default vocabulary hints biased toward software / AI engineering speech.
+    /// SFSpeechRecognizer matches against these preferentially when ambiguous.
+    static let defaultContextualStrings: [String] = [
+        // AI / LLM
+        "LLM", "LLMs", "GPT", "ChatGPT", "Claude", "Anthropic", "OpenAI",
+        "Gemini", "Mistral", "Llama", "Qwen", "DeepSeek",
+        "agentic", "agent", "RAG", "retrieval augmented generation",
+        "transformer", "embeddings", "fine-tuning", "prompt", "token",
+        "vector database", "Pinecone", "Weaviate", "Milvus", "Chroma",
+        // Tools / IDEs / editors
+        "Cursor", "Copilot", "Codex", "VS Code", "JetBrains", "Xcode",
+        // Frameworks / runtimes
+        "PyTorch", "TensorFlow", "JAX", "MLX", "LangChain", "LlamaIndex",
+        "Hugging Face", "FastAPI", "Next.js", "React", "Svelte",
+        // Architecture
+        "microservices", "monolith", "monorepo", "service-oriented",
+        "SOA", "API gateway", "Kubernetes", "Kubernetes pod", "Docker",
+        "container", "serverless", "Lambda", "edge function",
+        "distributed system", "consensus", "Paxos", "Raft",
+        "event-driven", "pub/sub", "Kafka", "RabbitMQ",
+        // Cloud
+        "AWS", "GCP", "Azure", "S3", "EC2", "DynamoDB", "Redshift",
+        "BigQuery", "Cloudflare",
+        // Programming
+        "Swift", "Rust", "Golang", "Kotlin", "TypeScript", "Python",
+        "async", "await", "concurrency", "coroutine", "actor",
+        "refactor", "deprecate", "polyfill", "linter", "tsconfig",
+        // Workflow
+        "PR", "pull request", "rebase", "squash merge", "feature flag",
+        "rollout", "rollback", "canary", "blue-green",
+        // Misc
+        "Anthropic", "Claude Code", "MCP", "model context protocol",
+        "cassette", "snapshot test", "integration test"
+    ]
 
     @Published var sourceLanguage: Language {
         didSet { UserDefaults.standard.set(sourceLanguage.rawValue, forKey: Key.sourceLanguage) }
@@ -50,6 +86,27 @@ final class Settings: ObservableObject {
     @Published var autoShowTranscript: Bool {
         didSet { UserDefaults.standard.set(autoShowTranscript, forKey: Key.autoShowTranscript) }
     }
+    /// Comma- or newline-separated vocabulary hints. Up to ~100 entries are
+    /// accepted by SFSpeechRecognizer.
+    @Published var contextualStrings: String {
+        didSet { UserDefaults.standard.set(contextualStrings, forKey: Key.contextualStrings) }
+    }
+
+    /// Parsed list of contextual strings, deduplicated and trimmed.
+    var contextualStringsList: [String] {
+        let raw = contextualStrings
+            .split(whereSeparator: { $0 == "," || $0 == "\n" })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var seen = Set<String>()
+        var out: [String] = []
+        for s in raw where !seen.contains(s) {
+            seen.insert(s)
+            out.append(s)
+            if out.count >= 100 { break }
+        }
+        return out
+    }
 
     private init() {
         let d = UserDefaults.standard
@@ -63,6 +120,8 @@ final class Settings: ObservableObject {
         self.useServerSpeech = d.object(forKey: Key.useServerSpeech) as? Bool ?? false
         self.addsPunctuation = d.object(forKey: Key.addsPunctuation) as? Bool ?? true
         self.autoShowTranscript = d.object(forKey: Key.autoShowTranscript) as? Bool ?? true
+        let storedHints = d.string(forKey: Key.contextualStrings)
+        self.contextualStrings = storedHints ?? Settings.defaultContextualStrings.joined(separator: ", ")
     }
 
     /// Resolve the effective target language given the current source.

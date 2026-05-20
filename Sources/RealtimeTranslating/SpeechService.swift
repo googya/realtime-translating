@@ -33,12 +33,14 @@ final class SpeechService {
     private var sessionActive = false
     private var useServer = false
     private var addsPunctuation = true
+    private var contextualStrings: [String] = []
 
-    func start(preferred: Language, useServer: Bool, addsPunctuation: Bool) throws {
+    func start(preferred: Language, useServer: Bool, addsPunctuation: Bool, contextualStrings: [String] = []) throws {
         stop()
         sessionActive = true
         self.useServer = useServer
         self.addsPunctuation = addsPunctuation
+        self.contextualStrings = contextualStrings
 
         let locales: [Language] = preferred == .auto
             ? [.zhHans, .en]
@@ -116,6 +118,7 @@ final class SpeechService {
     fileprivate var isSessionActive: Bool { sessionActive }
     fileprivate var sessionUseServer: Bool { useServer }
     fileprivate var sessionAddsPunctuation: Bool { addsPunctuation }
+    fileprivate var sessionContextualStrings: [String] { contextualStrings }
 
     // MARK: - Lane
 
@@ -159,6 +162,9 @@ final class SpeechService {
             }
             if #available(macOS 13.0, *) {
                 req.addsPunctuation = owner.sessionAddsPunctuation
+            }
+            if !owner.sessionContextualStrings.isEmpty {
+                req.contextualStrings = owner.sessionContextualStrings
             }
             self.request = req
             self.task = recognizer.recognitionTask(with: req) { [weak self] result, error in
