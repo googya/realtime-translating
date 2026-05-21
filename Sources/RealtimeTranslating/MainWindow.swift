@@ -169,6 +169,26 @@ struct MainView: View {
 
             Spacer()
 
+            Button {
+                exportTranscriptFromMain()
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 15))
+            }
+            .buttonStyle(.borderless)
+            .disabled(history.entries.isEmpty)
+            .help("Export transcript as markdown")
+
+            Button {
+                confirmClearHistory()
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 15))
+            }
+            .buttonStyle(.borderless)
+            .disabled(history.entries.isEmpty)
+            .help("Clear all transcript history")
+
             WaveformView(level: state.level)
                 .frame(width: 60, height: 28)
                 .opacity(state.isListening ? 1.0 : 0.35)
@@ -205,6 +225,46 @@ struct MainView: View {
         case .transcribe: return "Click to start transcribing"
         case .translate:  return "Click to transcribe + translate to \(settings.targetLanguage.displayName)"
         }
+    }
+
+    // MARK: Transcript actions
+
+    private func confirmClearHistory() {
+        let alert = NSAlert()
+        alert.messageText = "Clear all \(history.entries.count) transcript entries?"
+        alert.informativeText = "Entries removed here are also gone from the in-app history. Daily markdown files in ~/Documents/RealtimeTranslating are untouched."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Clear")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            history.clear()
+        }
+    }
+
+    private func exportTranscriptFromMain() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.plainText]
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd-HHmm"
+        panel.nameFieldStringValue = "transcript-\(f.string(from: Date())).md"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let body = renderMarkdownForExport()
+        try? body.data(using: .utf8)?.write(to: url, options: .atomic)
+    }
+
+    private func renderMarkdownForExport() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        var out = "# Transcript export\n\n"
+        for e in history.entries.reversed() {
+            out += "## \(f.string(from: e.timestamp))\n\(e.sourceText)\n"
+            if !e.translatedText.isEmpty && e.translatedText != e.sourceText {
+                out += "\n> \(e.translatedText)\n"
+            }
+            out += "\n"
+        }
+        return out
     }
 
     // MARK: Permission banner
@@ -402,6 +462,12 @@ private struct SettingsPopover: View {
             Text("Settings")
                 .font(.headline)
 
+            Picker("Audio source", selection: $settings.audioSource) {
+                ForEach(AudioSource.allCases, id: \.self) { src in
+                    Text(src.displayName).tag(src)
+                }
+            }
+
             Picker("Engine", selection: $settings.recognitionEngine) {
                 ForEach(RecognitionEngine.allCases, id: \.self) { engine in
                     Text(engine.displayName).tag(engine)
@@ -411,6 +477,11 @@ private struct SettingsPopover: View {
                 Picker("Whisper model", selection: $settings.whisperModel) {
                     ForEach(WhisperModel.allCases, id: \.self) { model in
                         Text(model.displayName).tag(model)
+                    }
+                }
+                Picker("Sentence pause", selection: $settings.vadSilenceLength) {
+                    ForEach(VADSilenceLength.allCases, id: \.self) { v in
+                        Text(v.displayName).tag(v)
                     }
                 }
             }
@@ -435,6 +506,9 @@ private struct SettingsPopover: View {
                 }
                 TextField("Ollama model", text: $settings.ollamaModel)
             }
+
+            Toggle("Auto-write transcript to ~/Documents/RealtimeTranslating", isOn: $settings.autoWriteTranscriptLog)
+                .help("Every committed entry is appended to a daily markdown file. Independent of the in-app history.")
 
             Divider()
 

@@ -114,12 +114,58 @@ private struct TranscriptView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
             Spacer()
+            Button {
+                NSWorkspace.shared.open(TranscriptLogger.shared.directory)
+            } label: {
+                Label("Logs Folder", systemImage: "folder")
+            }
+            .help("Open ~/Documents/RealtimeTranslating in Finder")
+            Button {
+                exportTranscript()
+            } label: {
+                Label("Export…", systemImage: "square.and.arrow.up")
+            }
+            .disabled(store.entries.isEmpty)
+            .help("Export current history as a markdown file")
             Button("Clear All", role: .destructive) {
                 store.clear()
             }
             .disabled(store.entries.isEmpty)
         }
         .padding(10)
+    }
+
+    private func exportTranscript() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = "transcript-\(Self.exportDayString()).md"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let body = Self.renderMarkdown(entries: store.entries)
+        try? body.data(using: .utf8)?.write(to: url, options: .atomic)
+    }
+
+    private static func exportDayString() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd-HHmm"
+        return f.string(from: Date())
+    }
+
+    private static func renderMarkdown(entries: [HistoryEntry]) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        var out = "# Transcript export\n\n"
+        // Reverse so file reads top-down chronologically (HistoryStore has newest first).
+        for e in entries.reversed() {
+            let ts = f.string(from: e.timestamp)
+            out += "## \(ts)\n"
+            out += "\(e.sourceText)\n"
+            if !e.translatedText.isEmpty && e.translatedText != e.sourceText {
+                out += "\n> \(e.translatedText)\n"
+            }
+            out += "\n"
+        }
+        return out
     }
 
     private func delete(_ offsets: IndexSet) {

@@ -19,6 +19,9 @@ final class Settings: ObservableObject {
         static let contextualStrings  = "contextualStrings"
         static let recognitionEngine  = "recognitionEngine"
         static let whisperModel       = "whisperModel"
+        static let vadSilenceLength   = "vadSilenceLength"
+        static let autoWriteTranscriptLog = "autoWriteTranscriptLog"
+        static let audioSource        = "audioSource"
     }
 
     /// Default vocabulary hints biased toward software / AI engineering speech.
@@ -99,6 +102,20 @@ final class Settings: ObservableObject {
     @Published var whisperModel: WhisperModel {
         didSet { UserDefaults.standard.set(whisperModel.rawValue, forKey: Key.whisperModel) }
     }
+    /// How patient the VAD is before treating an utterance as ended.
+    @Published var vadSilenceLength: VADSilenceLength {
+        didSet { UserDefaults.standard.set(vadSilenceLength.rawValue, forKey: Key.vadSilenceLength) }
+    }
+    /// When true, every committed entry is appended to a daily markdown file
+    /// at ~/Documents/RealtimeTranslating/transcript-YYYY-MM-DD.md.
+    @Published var autoWriteTranscriptLog: Bool {
+        didSet { UserDefaults.standard.set(autoWriteTranscriptLog, forKey: Key.autoWriteTranscriptLog) }
+    }
+    /// Where to capture audio from. Affects whether ScreenCaptureKit is used
+    /// in addition to (or instead of) the microphone.
+    @Published var audioSource: AudioSource {
+        didSet { UserDefaults.standard.set(audioSource.rawValue, forKey: Key.audioSource) }
+    }
 
     /// Parsed list of contextual strings, deduplicated and trimmed.
     var contextualStringsList: [String] {
@@ -131,7 +148,10 @@ final class Settings: ObservableObject {
         let storedHints = d.string(forKey: Key.contextualStrings)
         self.contextualStrings = storedHints ?? Settings.defaultContextualStrings.joined(separator: ", ")
         self.recognitionEngine = RecognitionEngine(rawValue: d.string(forKey: Key.recognitionEngine) ?? "") ?? .apple
-        self.whisperModel = WhisperModel(rawValue: d.string(forKey: Key.whisperModel) ?? "") ?? .largeV3
+        self.whisperModel = WhisperModel(rawValue: d.string(forKey: Key.whisperModel) ?? "") ?? .largeTurbo
+        self.vadSilenceLength = VADSilenceLength(rawValue: d.string(forKey: Key.vadSilenceLength) ?? "") ?? .relaxed
+        self.autoWriteTranscriptLog = d.object(forKey: Key.autoWriteTranscriptLog) as? Bool ?? true
+        self.audioSource = AudioSource(rawValue: d.string(forKey: Key.audioSource) ?? "") ?? .microphone
     }
 
     /// Resolve the effective target language given the current source.

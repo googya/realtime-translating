@@ -139,6 +139,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(historyItem)
         MenuActionTarget.shared.onShowHistory = { [weak self] in self?.onShowHistory?() }
 
+        let clearItem = NSMenuItem(
+            title: "Clear Transcript History",
+            action: #selector(MenuActionTarget.clearHistory),
+            keyEquivalent: ""
+        )
+        clearItem.target = MenuActionTarget.shared
+        menu.addItem(clearItem)
+
         let autoOpen = NSMenuItem(
             title: "Open transcript on launch",
             action: #selector(MenuActionTarget.toggleAutoShowTranscript),
@@ -316,6 +324,10 @@ private final class MenuActionTarget: NSObject {
 
     @objc func showHistory() {
         onShowHistory?()
+    }
+
+    @objc func clearHistory() {
+        HistoryStore.shared.clear()
     }
 
     var onShowMainWindow: (() -> Void)?

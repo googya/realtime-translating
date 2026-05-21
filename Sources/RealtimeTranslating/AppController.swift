@@ -9,6 +9,7 @@ final class AppController {
     private let state = TranslationState()
     private let menu = MenuBarController()
     private let audio = AudioCapture()
+    private lazy var systemAudio: SystemAudioCapture = SystemAudioCapture()
     private let speech = SpeechService()
     private let whisper = WhisperService()
     private let translator = TranslatorService()
@@ -24,6 +25,10 @@ final class AppController {
     private var translationDebounce: DispatchWorkItem?
     /// Last source text we sent to the translator, to avoid duplicate calls.
     private var lastTranslatedSource: String = ""
+    /// Tracks the source text of the most recently committed utterance while
+    /// it's still visible in the live row. Cleared when the user starts a new
+    /// utterance (so we can wipe the stale translation underneath).
+    private var lastCommittedDisplayedSource: String?
     /// Locale of the winning STT lane (empty until detected).
     private var detectedLocale: String = ""
 
@@ -112,17 +117,25 @@ final class AppController {
     // MARK: - Wiring
 
     private func wireAudio() {
-        audio.onBuffer = { [weak self] buffer, _ in
+        let dispatch: (AVAudioPCMBuffer) -> Void = { [weak self] buffer in
             guard let self = self else { return }
             switch self.settings.recognitionEngine {
             case .apple:   self.speech.append(buffer)
             case .whisper: Task { @MainActor in self.whisper.append(buffer) }
             }
         }
-        audio.onLevel = { [weak self] level in
-            self?.state.level = level
-        }
+        audio.onBuffer = { buffer, _ in dispatch(buffer) }
+        audio.onLevel = { [weak self] level in self?.state.level = level }
         audio.onSilentStartup = { [weak self] message in
+            self?.showDiagnosticAlert(message)
+        }
+        systemAudio.onBuffer = { buffer, _ in dispatch(buffer) }
+        systemAudio.onLevel = { [weak self] level in
+            // Show whichever source is louder so the waveform reflects both.
+            guard let self = self else { return }
+            if level > self.state.level { self.state.level = level }
+        }
+        systemAudio.onSilentStartup = { [weak self] message in
             self?.showDiagnosticAlert(message)
         }
     }
@@ -130,18 +143,57 @@ final class AppController {
     private func wireWhisper() {
         whisper.onPartial = { [weak self] partial in
             guard let self = self else { return }
-            self.state.sourceText = partial.text
+            // Whisper doesn't expose detected language; fall back to settings.
+            self.detectedLocale = self.settings.sourceLanguage == .auto
+                ? "en"
+                : String(self.settings.sourceLanguage.localeIdentifier.prefix(2))
+            self.state.detectedSourceCode = self.detectedLocale
+
             if partial.isFinal {
-                // Whisper doesn't tell us language; fall back to settings.
-                self.detectedLocale = self.settings.sourceLanguage == .auto
-                    ? "en"
-                    : String(self.settings.sourceLanguage.localeIdentifier.prefix(2))
-                self.state.detectedSourceCode = self.detectedLocale
+                // VAD detected end of utterance — commit + translate this segment now.
+                self.commitWhisperUtterance(source: partial.text)
+            } else {
+                // A new utterance is starting. Whatever translation is shown
+                // in the live row is from the *previous* committed utterance —
+                // clear it so the user doesn't see stale text under the new
+                // source. runTranslation will refill it once VAD finalizes.
+                if self.lastCommittedDisplayedSource != nil && partial.text != self.lastCommittedDisplayedSource {
+                    self.state.translatedText = ""
+                    self.lastCommittedDisplayedSource = nil
+                }
+                self.state.sourceText = partial.text
+                self.scheduleTranslation(final: false)
             }
-            self.scheduleTranslation(final: partial.isFinal)
         }
         whisper.onStatus = { [weak self] status in
             self?.state.engineStatus = status
+        }
+    }
+
+    /// Per-utterance commit for Whisper (called when VAD finalizes a segment).
+    /// Translates if needed, writes to history, then clears the live row so the
+    /// next utterance starts fresh.
+    private func commitWhisperUtterance(source: String) {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        state.sourceText = trimmed
+        translationDebounce?.cancel()
+        translationDebounce = nil
+
+        switch settings.mode {
+        case .transcribe:
+            commitEntry(source: trimmed, translation: "")
+            lastTranslatedSource = ""
+            lastCommittedDisplayedSource = trimmed
+        case .translate:
+            lastTranslatedSource = trimmed
+            runTranslation(text: trimmed) { [weak self] finalText in
+                guard let self = self else { return }
+                self.commitEntry(source: trimmed, translation: finalText)
+                self.lastTranslatedSource = ""
+                self.lastCommittedDisplayedSource = trimmed
+            }
         }
     }
 
@@ -224,6 +276,12 @@ final class AppController {
 
     private func beginListening() {
         guard !state.isListening else { return }
+        let t0 = CFAbsoluteTimeGetCurrent()
+        DebugLog.write(String(format: "beginListening: T=0.000 (audioSource=%@, engine=%@)",
+            settings.audioSource.rawValue, settings.recognitionEngine.rawValue))
+        defer {
+            DebugLog.write(String(format: "beginListening: T=%.3f returned", CFAbsoluteTimeGetCurrent() - t0))
+        }
         logAuthorizationStatuses()
         state.clearLive()
         state.isListening = true
@@ -234,41 +292,72 @@ final class AppController {
         // buffers when the SFSpeechRecognizer task is created. Creating the task
         // before audio is flowing makes Apple's internal VAD fire 1110 ("no
         // speech detected") almost immediately, which then poisons every retry.
-        do {
-            try audio.start()
-        } catch {
-            DebugLog.write("beginListening: audio.start failed: \(error.localizedDescription)")
-            state.isListening = false
-            return
+        let wantsMic = settings.audioSource != .system
+        let wantsSystem = settings.audioSource != .microphone
+        if wantsMic {
+            do {
+                let s = CFAbsoluteTimeGetCurrent()
+                try audio.start()
+                DebugLog.write(String(format: "beginListening: mic.start took %.3f s", CFAbsoluteTimeGetCurrent() - s))
+            } catch {
+                DebugLog.write("beginListening: audio.start failed: \(error.localizedDescription)")
+                state.isListening = false
+                return
+            }
+        }
+        if wantsSystem {
+            Task { @MainActor [weak self] in
+                guard let self = self, self.state.isListening else { return }
+                let s = CFAbsoluteTimeGetCurrent()
+                do {
+                    try await self.systemAudio.start()
+                    DebugLog.write(String(format: "beginListening: systemAudio.start took %.3f s", CFAbsoluteTimeGetCurrent() - s))
+                } catch {
+                    DebugLog.write(String(format: "beginListening: systemAudio.start FAILED after %.3f s: %@", CFAbsoluteTimeGetCurrent() - s, error.localizedDescription))
+                    self.showDiagnosticAlert("System audio capture failed: \(error.localizedDescription). " +
+                        "Grant Screen Recording permission in System Settings → Privacy & Security → Screen Recording.")
+                }
+            }
         }
 
-        // Give the audio engine ~200 ms to start producing buffers, then create
-        // the recognition tasks.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+        // Kick off the recognition task. Apple Speech needs a brief warmup
+        // delay (otherwise SFSpeechRecognizer's internal VAD fires 1110 before
+        // the AVAudioEngine produces any buffers); Whisper has no such issue,
+        // so start it immediately.
+        let startRecognition: () -> Void = { [weak self] in
             guard let self = self, self.state.isListening else { return }
             switch self.settings.recognitionEngine {
             case .apple:
                 do {
+                    let s = CFAbsoluteTimeGetCurrent()
                     try self.speech.start(
                         preferred: self.settings.sourceLanguage,
                         useServer: self.settings.useServerSpeech,
                         addsPunctuation: self.settings.addsPunctuation,
                         contextualStrings: self.settings.contextualStringsList
                     )
+                    DebugLog.write(String(format: "beginListening: speech.start took %.3f s", CFAbsoluteTimeGetCurrent() - s))
                 } catch {
                     DebugLog.write("beginListening: speech.start failed: \(error.localizedDescription)")
                     self.audio.stop()
+                    Task { @MainActor in await self.systemAudio.stop() }
                     self.state.isListening = false
                 }
             case .whisper:
                 Task { @MainActor in
                     do {
+                        let s = CFAbsoluteTimeGetCurrent()
                         try await self.whisper.loadModel(self.settings.whisperModel)
+                        DebugLog.write(String(format: "beginListening: whisper.loadModel took %.3f s", CFAbsoluteTimeGetCurrent() - s))
                         guard self.state.isListening else { return }
                         let lang = self.settings.sourceLanguage == .auto
                             ? "auto"
                             : String(self.settings.sourceLanguage.localeIdentifier.prefix(2))
-                        self.whisper.start(preferredLanguage: lang)
+                        self.whisper.start(
+                            preferredLanguage: lang,
+                            endSilenceSeconds: self.settings.vadSilenceLength.seconds,
+                            contextualHints: self.settings.contextualStringsList
+                        )
                     } catch {
                         DebugLog.write("beginListening: whisper.loadModel failed: \(error.localizedDescription)")
                         self.audio.stop()
@@ -276,6 +365,13 @@ final class AppController {
                     }
                 }
             }
+        }
+
+        switch settings.recognitionEngine {
+        case .apple:
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: startRecognition)
+        case .whisper:
+            startRecognition()
         }
 
         menu.setStatus("● rec")
@@ -286,52 +382,73 @@ final class AppController {
         state.isListening = false
 
         audio.stop()
-        switch settings.recognitionEngine {
-        case .apple:
-            speech.stop()
-        case .whisper:
-            Task { @MainActor in await whisper.stop() }
-        }
+        Task { @MainActor [weak self] in await self?.systemAudio.stop() }
         translationDebounce?.cancel()
         translationDebounce = nil
 
-        let finalSource = state.sourceText
-
-        switch settings.mode {
-        case .transcribe:
-            commitEntry(source: finalSource, translation: "")
-        case .translate:
-            if !finalSource.isEmpty, finalSource != lastTranslatedSource {
-                lastTranslatedSource = finalSource
-                runTranslation(text: finalSource) { [weak self] finalText in
-                    self?.commitEntry(source: finalSource, translation: finalText)
+        switch settings.recognitionEngine {
+        case .apple:
+            speech.stop()
+            // Apple still uses session-level commit (single source for the
+            // whole press-to-talk session).
+            let finalSource = state.sourceText
+            switch settings.mode {
+            case .transcribe:
+                commitEntry(source: finalSource, translation: "")
+                state.clearLive()
+            case .translate:
+                if !finalSource.isEmpty, finalSource != lastTranslatedSource {
+                    lastTranslatedSource = finalSource
+                    runTranslation(text: finalSource) { [weak self] finalText in
+                        self?.commitEntry(source: finalSource, translation: finalText)
+                        // For Apple Speech the session is over — clear the
+                        // live row so the user sees a clean state.
+                        self?.state.clearLive()
+                    }
+                } else {
+                    commitEntry(source: finalSource, translation: state.translatedText)
+                    state.clearLive()
                 }
-            } else {
-                commitEntry(source: finalSource, translation: state.translatedText)
+            }
+        case .whisper:
+            // VAD-based: each utterance was already committed as it ended.
+            // whisper.stop() flushes any pending utterance via onPartial(isFinal: true),
+            // which writes to history. After that completes, clear the live
+            // row so the user doesn't see the same text twice (history + live).
+            Task { @MainActor [weak self] in
+                await self?.whisper.stop()
+                self?.state.clearLive()
+                self?.lastCommittedDisplayedSource = nil
             }
         }
 
         menu.setStatus("")
     }
 
-    /// Push a completed utterance into the persistent history store and clear the live row.
+    /// Push a completed utterance into the persistent history store.
+    /// Does NOT clear the live row — that's the caller's responsibility, so
+    /// each engine can choose when to wipe vs. keep showing the just-committed
+    /// text. (Whisper keeps it visible until the next utterance starts, so
+    /// translated text doesn't "flash by" the user.)
     /// In transcribe-only mode, `translation` may be empty.
-    private func commitEntry(source: String, translation: String) {
+    @discardableResult
+    private func commitEntry(source: String, translation: String) -> Bool {
         let trimmedSrc = source.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDst = translation.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedSrc.isEmpty else {
-            state.clearLive()
-            return
-        }
+        guard !trimmedSrc.isEmpty else { return false }
         let src = resolveSourceLanguage()
         let dst = trimmedDst.isEmpty ? src : settings.effectiveTarget(forDetected: src)
-        history.append(HistoryEntry(
+        let entry = HistoryEntry(
             sourceLanguage: src,
             targetLanguage: dst,
             sourceText: trimmedSrc,
             translatedText: trimmedDst
-        ))
-        state.clearLive()
+        )
+        history.append(entry)
+        if settings.autoWriteTranscriptLog {
+            TranscriptLogger.shared.append(entry)
+        }
+        return true
     }
 
     // MARK: - Translation orchestration

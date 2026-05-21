@@ -8,6 +8,8 @@ CONFIG       ?= release
 BUILD_DIR     = .build/$(CONFIG)
 BUNDLE_DIR    = $(BUILD_DIR)/$(APP_NAME).app
 INSTALL_DIR   = /Applications
+INSTALL_APP   = $(INSTALL_DIR)/$(APP_NAME).app
+ENTITLEMENTS  = Sources/$(APP_NAME)/$(APP_NAME).entitlements
 
 # Optional code-signing identity. Leave empty for ad-hoc signing.
 #   make bundle SIGN_ID="Developer ID Application: Your Name (TEAMID)"
@@ -48,12 +50,19 @@ bundle: build
 	  -c "Add :NSHighResolutionCapable bool YES" \
 	  -c "Add :NSMicrophoneUsageDescription string Realtime Translating listens to your microphone to transcribe speech for translation." \
 	  -c "Add :NSSpeechRecognitionUsageDescription string Realtime Translating transcribes your speech on-device before translating it." \
+	  -c "Add :NSScreenCaptureUsageDescription string Realtime Translating captures system audio (e.g. Zoom / Google Meet / WeCom) so it can transcribe what other meeting participants say." \
 	  "$(BUNDLE_DIR)/Contents/Info.plist"
-	@echo "==> Signing"
+	@echo "==> Signing (with entitlements: $(ENTITLEMENTS))"
 ifeq ($(strip $(SIGN_ID)),)
-	codesign --force --deep --sign - --options runtime "$(BUNDLE_DIR)"
+	codesign --force --deep --options runtime \
+	  --identifier "$(BUNDLE_ID)" \
+	  --entitlements "$(ENTITLEMENTS)" \
+	  --sign - "$(BUNDLE_DIR)"
 else
-	codesign --force --deep --options runtime --sign "$(SIGN_ID)" "$(BUNDLE_DIR)"
+	codesign --force --deep --options runtime \
+	  --identifier "$(BUNDLE_ID)" \
+	  --entitlements "$(ENTITLEMENTS)" \
+	  --sign "$(SIGN_ID)" "$(BUNDLE_DIR)"
 endif
 	@echo "==> Done: $(BUNDLE_DIR)"
 
@@ -61,9 +70,22 @@ debug-bundle:
 	$(MAKE) bundle CONFIG=debug
 
 install: bundle
-	@echo "==> Installing into $(INSTALL_DIR)"
-	rm -rf "$(INSTALL_DIR)/$(APP_NAME).app"
-	cp -R "$(BUNDLE_DIR)" "$(INSTALL_DIR)/$(APP_NAME).app"
+	@echo "==> Killing any running instance"
+	@pkill -9 -f "$(APP_NAME)" 2>/dev/null || true
+	@sleep 1
+	@echo "==> Removing previous install at $(INSTALL_APP)"
+	rm -rf "$(INSTALL_APP)"
+	@echo "==> Copying fresh bundle"
+	cp -R "$(BUNDLE_DIR)" "$(INSTALL_APP)"
+	@echo "==> Clearing quarantine"
+	@xattr -dr com.apple.quarantine "$(INSTALL_APP)" 2>/dev/null || true
+	@echo "==> Resetting TCC (mic + speech)"
+	@tccutil reset Microphone "$(BUNDLE_ID)" 2>/dev/null || true
+	@tccutil reset SpeechRecognition "$(BUNDLE_ID)" 2>/dev/null || true
+	@echo "==> Verifying signature"
+	@codesign -dv "$(INSTALL_APP)" 2>&1 | grep -E "Identifier|flags|Signature"
+	@codesign -d --entitlements - "$(INSTALL_APP)" 2>&1 | grep -E "audio-input|network" || echo "  WARNING: expected entitlements missing"
+	@echo "==> Installed. Launch with: open '$(INSTALL_APP)'"
 
 clean:
 	swift package clean
